@@ -4,15 +4,18 @@
 
 ## Real-World Demos (Live 4-Slot 256K Server)
 
-Measured directly on our live Windows 11 RTX 5060 Ti 16GB server (`scripts/serve.py`, 4 slots × 256K context, pure `--kv nvfp4`, every demo completed naturally with `finish=stop`):
+Measured live on Windows 11 RTX 5060 Ti 16GB (`scripts/serve.py`, 4 slots × 256K context, pure `--kv nvfp4`, every run completed naturally with `finish=stop`):
 
-| Real-World Task & Generated Output | Tokens | Decode Time | Avg Speed | Draft Accept |
-| :--- | ---: | ---: | ---: | ---: |
-| **OpenAPI 3.1 JSON Spec** — [`openapi_llm_server.json`](./demos/openapi_llm_server.json) | 2,230 | 4.69 s | **475.6 tok/s** | 74.8% |
-| **Python Async Rate Limiter + Pytest** — [`async_rate_limiter.py`](./demos/async_rate_limiter.py) | 1,433 | 3.52 s | **406.9 tok/s** | 67.5% |
-| **HTML5 Neon Brick Breaker Game** — [`neon_brick_breaker.html`](./demos/neon_brick_breaker.html) | 1,950 | 5.20 s | **375.0 tok/s** | 65.6% |
-| **SVG: Pelican Riding a Bicycle** — [`pelican_bicycle.svg`](./demos/pelican_bicycle.svg) | 3,972 | 10.77 s | **368.9 tok/s** | 76.6% |
-| **Chinese Tech Explainer (Prose)** — [`moe_roofline_explainer_zh.md`](./demos/moe_roofline_explainer_zh.md) | 916 | 4.76 s | **192.4 tok/s** | 35.5% |
+| Real-World Scenario & Output | Tokens | Decode Time | Avg Speed | Draft Accept | Verification |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **Code Refactoring (362-line Python)** — [`refactored_orchestrator.py`](./demos/refactored_orchestrator.py) | 3,263 | 4.23 s | **772.2 tok/s** | 98.1% | 3/3 edits, `sim=1.000` |
+| **OpenAPI 3.1 JSON Spec** — [`openapi_llm_server.json`](./demos/openapi_llm_server.json) | 2,230 | 4.69 s | **475.6 tok/s** | 74.8% | Valid JSON |
+| **High-Reasoning Hard Algo (LC 407)** — [`reasoning_trap_rain_water_2d.md`](./demos/reasoning_trap_rain_water_2d.md) | 1,478 | 3.61 s | **409.8 tok/s** | 74.6% | 104/104 tests PASS |
+| **Python Async Rate Limiter + Pytest** — [`async_rate_limiter.py`](./demos/async_rate_limiter.py) | 1,433 | 3.52 s | **406.9 tok/s** | 67.5% | `py_compile` PASS |
+| **HTML5 Neon Brick Breaker Game** — [`neon_brick_breaker.html`](./demos/neon_brick_breaker.html) | 1,950 | 5.20 s | **375.0 tok/s** | 65.6% | Standalone HTML5 |
+| **SVG: Pelican Riding a Bicycle** — [`pelican_bicycle.svg`](./demos/pelican_bicycle.svg) | 3,972 | 10.77 s | **368.9 tok/s** | 76.6% | Rendered PNG below |
+| **32K Long-Context Bug Audit (33K in)** — [`long_context_32k_debug.md`](./demos/long_context_32k_debug.md) | 514 | 1.81 s | **284.5 tok/s** *(PP 12,086)* | 63.5% | 50%-depth needle PASS |
+| **Chinese Tech Explainer (Prose)** — [`moe_roofline_explainer_zh.md`](./demos/moe_roofline_explainer_zh.md) | 916 | 4.76 s | **192.4 tok/s** | 35.5% | Natural prose |
 
 <p align="center">
   <img src="./demos/pelican_bicycle.png" alt="Pelican Riding a Bicycle SVG generated at 368.9 tok/s on RTX 5060 Ti 16GB" width="680">
@@ -30,7 +33,7 @@ Hardware: Windows 11 Pro (headless RTX 5060 Ti 16GB, `VBS=0`), Ryzen 9 7950X3D, 
 | **This Release (`v1.0.0`)** | **Win11 / `nvfp4`** | **7,402** | **13,089** | **12,767** | 248.9 | **603.1** | **233.0** | **454.6** |
 | **Full 9,630-tok Run (6-for-6 Sweep)** | **Win11 / `nvfp4`** | 7,364 | **13,131** | **12,811** | **309.9** | **586.1** | **236.2** | **452.4** |
 
-> Official bench weights `struct` heavily (7,230 / 9,630 tokens); see the Real-World Demos table above for everyday coding, SVG, JSON, and prose speeds. Full architecture & 10 reverted negative results: [`docs/deepdive.md`](./docs/deepdive.md).
+> Full architecture details & 10 reverted negative results: [`docs/deepdive.md`](./docs/deepdive.md).
 
 ## Quickstart
 

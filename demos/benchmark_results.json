@@ -1,5 +1,17 @@
 [
   {
+    "key": "code_refactor",
+    "title": "Code Refactoring (362-line Python, 3 edits)",
+    "file": "demos/refactored_orchestrator.py",
+    "finish_reason": "stop",
+    "prompt_tokens": 3441,
+    "completion_tokens": 3263,
+    "server_decode_s": 4.23,
+    "server_decode_tps": 772.2,
+    "draft_accept_pct": 98.1,
+    "verification": "3/3 edits, sim=1.000"
+  },
+  {
     "key": "json_openapi",
     "title": "Structured JSON: OpenAPI 3.1 LLM Server Spec",
     "file": "demos/openapi_llm_server.json",
@@ -10,6 +22,17 @@
     "server_decode_tps": 475.6,
     "total_s": 5.71,
     "draft_accept_pct": 74.8
+  },
+  {
+    "key": "high_reasoning_lc407",
+    "title": "High-Reasoning Hard Algorithm (LeetCode 407)",
+    "file": "demos/reasoning_trap_rain_water_2d.md",
+    "finish_reason": "stop",
+    "completion_tokens": 1478,
+    "server_decode_s": 3.61,
+    "server_decode_tps": 409.8,
+    "draft_accept_pct": 74.6,
+    "verification": "104/104 tests PASS"
   },
   {
     "key": "python_code",
@@ -46,6 +69,20 @@
     "server_decode_tps": 368.9,
     "total_s": 12.0,
     "draft_accept_pct": 76.6
+  },
+  {
+    "key": "long_context_32k",
+    "title": "32K Long-Context Bug Audit (33,008-tok prompt)",
+    "file": "demos/long_context_32k_debug.md",
+    "finish_reason": "stop",
+    "prompt_tokens": 33008,
+    "prefill_tps": 12086.4,
+    "completion_tokens": 514,
+    "server_decode_s": 1.81,
+    "server_decode_tps": 284.5,
+    "replay_decode_tps": 295.5,
+    "draft_accept_pct": 63.5,
+    "verification": "50%-depth needle PASS"
   },
   {
     "key": "tech_chat",
