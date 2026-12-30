@@ -13,14 +13,14 @@ Measured live on Windows 11 RTX 5060 Ti 16GB (`scripts/serve.py`, 4 slots × 256
 | **High-Reasoning Hard Algo (LC 407)** — [`reasoning_trap_rain_water_2d.md`](./demos/reasoning_trap_rain_water_2d.md) | 1,478 | 3.61 s | **409.8 tok/s** | 74.6% | 104/104 tests PASS |
 | **Python Async Rate Limiter + Pytest** — [`async_rate_limiter.py`](./demos/async_rate_limiter.py) | 1,433 | 3.52 s | **406.9 tok/s** | 67.5% | `py_compile` PASS |
 | **HTML5 Neon Brick Breaker Game** — [`neon_brick_breaker.html`](./demos/neon_brick_breaker.html) | 1,950 | 5.20 s | **375.0 tok/s** | 65.6% | Standalone HTML5 |
-| **SVG: Pelican Riding a Bicycle** — [`pelican_bicycle.svg`](./demos/pelican_bicycle.svg) | 3,972 | 10.77 s | **368.9 tok/s** | 76.6% | Rendered PNG below |
+| **SVG: Pelican Riding a Bicycle** — [`pelican_bicycle.svg`](./demos/pelican_bicycle.svg) | 13,304 | 43.00 s | **309.4 tok/s** | 78.2% | 15.2 KB SVG (`high`-detail) |
 | **32K Long-Context Bug Audit (33K in)** — [`long_context_32k_debug.md`](./demos/long_context_32k_debug.md) | 514 | 1.81 s | **284.5 tok/s** *(PP 12,086)* | 63.5% | 50%-depth needle PASS |
 | **Chinese Tech Explainer (Prose)** — [`moe_roofline_explainer_zh.md`](./demos/moe_roofline_explainer_zh.md) | 916 | 4.76 s | **192.4 tok/s** | 35.5% | Natural prose |
 
 <p align="center">
-  <img src="./demos/pelican_bicycle.png" alt="Pelican Riding a Bicycle SVG generated at 368.9 tok/s on RTX 5060 Ti 16GB" width="680">
+  <img src="./demos/pelican_bicycle.png" alt="Pelican Riding a Bicycle SVG generated at 309.4 tok/s on RTX 5060 Ti 16GB" width="760">
   <br>
-  <em>Generated live by Qwen4-35B-A3B-NVFP4 on Windows 11 RTX 5060 Ti 16GB — 3,972 tokens in 10.77s (368.9 tok/s)</em>
+  <em>Generated live by Qwen4-35B-A3B-NVFP4 on Windows 11 RTX 5060 Ti 16GB — 13,304 tokens (15.2 KB SVG) in 43.0s (309.4 tok/s)</em>
 </p>
 
 ## Official Benchmark (`basalt-bench`, Single Unstitched Run)

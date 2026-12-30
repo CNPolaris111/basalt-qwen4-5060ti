@@ -33,7 +33,7 @@ Every workload below was run live on the 4-slot 256K context server (`scripts/se
 | **High-Reasoning Hard Algo (LC 407)** — [`demos/reasoning_trap_rain_water_2d.md`](../demos/reasoning_trap_rain_water_2d.md) | 1,478 | 3.61 s | **409.8 tok/s** | 74.6% | 104/104 tests PASS |
 | **Python Async Rate Limiter + Pytest** — [`demos/async_rate_limiter.py`](../demos/async_rate_limiter.py) | 1,433 | 3.52 s | **406.9 tok/s** | 67.5% | `py_compile` PASS |
 | **HTML5 Neon Brick Breaker Game** — [`demos/neon_brick_breaker.html`](../demos/neon_brick_breaker.html) | 1,950 | 5.20 s | **375.0 tok/s** | 65.6% | Standalone HTML5 |
-| **SVG: Pelican Riding a Bicycle** — [`demos/pelican_bicycle.svg`](../demos/pelican_bicycle.svg) | 3,972 | 10.77 s | **368.9 tok/s** | 76.6% | Rendered PNG |
+| **SVG: Pelican Riding a Bicycle** — [`demos/pelican_bicycle.svg`](../demos/pelican_bicycle.svg) | 13,304 | 43.00 s | **309.4 tok/s** | 78.2% | 15.2 KB SVG (Rendered PNG) |
 | **32K Long-Context Bug Audit (33K in)** — [`demos/long_context_32k_debug.md`](../demos/long_context_32k_debug.md) | 514 | 1.81 s | **284.5 tok/s** *(PP 12,086)* | 63.5% | 50%-depth needle PASS |
 | **Chinese Tech Explainer (Prose)** — [`demos/moe_roofline_explainer_zh.md`](../demos/moe_roofline_explainer_zh.md) | 916 | 4.76 s | **192.4 tok/s** | 35.5% | Natural prose |
 
