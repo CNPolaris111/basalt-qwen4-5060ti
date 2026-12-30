@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Neon Brick Breaker</title>
+<style>
+*{margin:0;padding:0}
+body{background:#0a0a1a;display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden}
+canvas{display:block;border:1px solid #333;border-radius:4px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const c=document.getElementById('c'),ctx=c.getContext('2d');
+c.width=800;c.height=600;
+const COLS=10,ROWS=6,BW=72,BH=24,PAD=4,TOP=60;
+const NEON=['#ff0044','#ff6600','#ffcc00','#00ff88','#00ccff','#cc44ff'];
+let paddle,ball,bricks,particles,score,lives,state,mouseX,keys={};
+
+function init(){
+  score=0;lives=3;state='play';
+  paddle={x:350,y:560,w:120,h:14,speed:8};
+  ball={x:400,y:540,r:7,dx:4,dy:-4,speed:5};
+  mouseX=400;
+  bricks=[];particles=[];
+  for(let r=0;r<ROWS;r++)for(let cl=0;cl<COLS;cl++){
+    bricks.push({x:50+cl*(BW+PAD),y:TOP+r*(BH+PAD),w:BW,h:BH,
+      color:NEON[r%NEON.length],alive:true});
+  }
+  resetBall();
+}
+
+function resetBall(){
+  ball.x=paddle.x+paddle.w/2;ball.y=paddle.y-10;
+  let a=Math.PI/4+Math.random()*Math.PI/6;
+  ball.dx=Math.cos(a)*ball.speed*(Math.random()>.5?1:-1);
+  ball.dy=-Math.abs(Math.sin(a)*ball.speed);
+}
+
+function spawnParticles(x,y,color,count){
+  for(let i=0;i<count;i++){
+    let angle=Math.random()*Math.PI*2,speed=1+Math.random()*3;
+    particles.push({x,y,dx:Math.cos(angle)*speed,dy:Math.sin(angle)*speed,
+      life:40+Math.random()*20,maxLife:60,color,size:2+Math.random()*3});
+  }
+}
+
+function update(){
+  if(state!=='play')return;
+  // Paddle
+  if(keys['ArrowLeft']||keys['a'])paddle.x-=paddle.speed;
+  if(keys['ArrowRight']||keys['d'])paddle.x+=paddle.speed;
+  paddle.x=Math.max(0,Math.min(c.width-paddle.w,paddle.x));
+  // Mouse
+  paddle.x=Math.max(0,Math.min(c.width-paddle.w,mouseX-paddle.w/2));
+
+  // Ball
+  ball.x+=ball.dx;ball.y+=ball.dy;
+  if(ball.x-ball.r<=0||ball.x+ball.r>=c.width)ball.dx*=-1;
+  if(ball.y-ball.r<=0)ball.dy*=-1;
+
+  // Paddle collision
+  if(ball.dy>0&&ball.y+ball.r>=paddle.y&&ball.y+ball.r<=paddle.y+paddle.h+4
+    &&ball.x>=paddle.x-4&&ball.x<=paddle.x+paddle.w+4){
+    ball.dy=-Math.abs(ball.dy);
+    let hit=(ball.x-(paddle.x+paddle.w/2))/(paddle.w/2);
+    ball.dx=hit*5;
+    ball.y=paddle.y-ball.r;
+  }
+
+  // Bottom
+  if(ball.y-ball.r>c.height){
+    lives--;
+    if(lives<=0){state='gameover';return;}
+    resetBall();
+  }
+
+  // Brick collision
+  for(let b of bricks){
+    if(!b.alive)continue;
+    if(ball.x+ball.r>b.x&&ball.x-ball.r<b.x+b.w&&
+       ball.y+ball.r>b.y&&ball.y-ball.r<b.y+b.h){
+      b.alive=false;score+=10;
+      spawnParticles(b.x+b.w/2,b.y+b.h/2,b.color,18);
+      // Determine collision side
+      let overlapL=ball.x+ball.r-b.x,overlapR=b.x+b.w-(ball.x-ball.r);
+      let overlapT=ball.y+ball.r-b.y,overlapB=b.y+b.h-(ball.y-ball.r);
+      let minO=Math.min(overlapL,overlapR,overlapT,overlapB);
+      if(minO===overlapL||minO===overlapR)ball.dx*=-1;
+      else ball.dy*=-1;
+      break;
+    }
+  }
+
+  // Win check
+  if(bricks.every(b=>!b.alive)){state='win';return;}
+
+  // Particles
+  for(let i=particles.length-1;i>=0;i--){
+    let p=particles[i];
+    p.x+=p.dx;p.y+=p.dy;p.dy+=0.05;p.life--;
+    if(p.life<=0)particles.splice(i,1);
+  }
+}
+
+function draw(){
+  ctx.fillStyle='#0a0a1a';ctx.fillRect(0,0,c.width,c.height);
+
+  // Bricks
+  for(let b of bricks){
+    if(!b.alive)continue;
+    ctx.shadowColor=b.color;ctx.shadowBlur=12;
+    ctx.fillStyle=b.color;
+    ctx.fillRect(b.x,b.y,b.w,b.h);
+    ctx.shadowBlur=0;
+    ctx.fillStyle='rgba(255,255,255,0.15)';
+    ctx.fillRect(b.x,b.y,b.w,b.h/3);
+  }
+
+  // Paddle
+  ctx.shadowColor='#00ffff';ctx.shadowBlur=15;
+  ctx.fillStyle='#00ffff';
+  ctx.fillRect(paddle.x,paddle.y,paddle.w,paddle.h);
+  ctx.shadowBlur=0;
+
+  // Ball
+  ctx.shadowColor='#ffffff';ctx.shadowBlur=20;
+  ctx.beginPath();ctx.arc(ball.x,ball.y,ball.r,0,Math.PI*2);
+  ctx.fillStyle='#ffffff';ctx.fill();
+  ctx.shadowBlur=0;
+
+  // Particles
+  for(let p of particles){
+    let alpha=p.life/p.maxLife;
+    ctx.globalAlpha=alpha;
+    ctx.shadowColor=p.color;ctx.shadowBlur=6;
+    ctx.fillStyle=p.color;
+    ctx.fillRect(p.x-p.size/2,p.y-p.size/2,p.size,p.size);
+  }
+  ctx.globalAlpha=1;ctx.shadowBlur=0;
+
+  // HUD
+  ctx.fillStyle='#fff';ctx.font='bold 18px monospace';
+  ctx.fillText('Score: '+score,20,30);
+  ctx.fillText('Lives: '+lives,c.width-120,30);
+
+  // Overlay
+  if(state==='gameover'||state==='win'){
+    ctx.fillStyle='rgba(0,0,0,0.7)';ctx.fillRect(0,0,c.width,c.height);
+    ctx.fillStyle=state==='win'?'#00ff88':'#ff0044';
+    ctx.font='bold 48px monospace';ctx.textAlign='center';
+    ctx.fillText(state==='win'?'YOU WIN!':'GAME OVER',c.width/2,250);
+    ctx.fillStyle='#fff';ctx.font='24px monospace';
+    ctx.fillText('Score: '+score,c.width/2,300);
+    ctx.fillText('Click or press R to restart',c.width/2,350);
+    ctx.textAlign='left';
+  }
+}
+
+function loop(){update();draw();requestAnimationFrame(loop);}
+
+// Events
+c.addEventListener('mousemove',e=>{mouseX=e.offsetX*(c.width/c.clientWidth);});
+document.addEventListener('keydown',e=>{
+  keys[e.key]=true;
+  if((e.key==='r'||e.key==='R')&&(state==='gameover'||state==='win'))init();
+});
+document.addEventListener('keyup',e=>{keys[e.key]=false;});
+c.addEventListener('click',()=>{if(state==='gameover'||state==='win')init();});
+
+init();loop();
+</script>
+</body>
+</html>
