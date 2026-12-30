@@ -1,0 +1,315 @@
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index a95da9c..c505331 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -690,6 +690,8 @@ private:
+     int32_t* h_commit_ = nullptr; int32_t* m_commit_ = nullptr;
+     float* h_ple_ = nullptr;     float* m_ple_ = nullptr;       // T * n_embd
+     int32_t* h_out_ = nullptr;   int32_t* m_out_ = nullptr;     // T argmax ids
++    uint32_t* h_done_ = nullptr; uint32_t* m_done_ = nullptr;   // [0]=GPU release done, [16]=host target seq
++    uint32_t done_seq_ = 0;
+     int32_t* h_q_ = nullptr;     int32_t* m_q_ = nullptr;       // the probe's tokens: the window's drafts
+     float* h_qp_ = nullptr;      float* m_qp_ = nullptr;        // the probe's probabilities
+     int32_t* h_top_ = nullptr;   int32_t* m_top_ = nullptr;     // T * kTopIds: the sampled rows' kept lists
+diff --git a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+index 4828c9a..d1a1c4c 100644
+--- a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
++++ b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+@@ -237,5 +237,6 @@ void copy_bytes_from_mapped(void* dst, const void* src, size_t n, void* stream);
+ /// A draft block's `n` ids and chances into mapped host memory, then *seq_src to `done` once they are visible to the host.
+ void draft_finish_signal(const int32_t* ids_src, const float* conf_src, int32_t* ids_dst, float* conf_dst, int n, uint32_t* done,
+                          const uint32_t* seq_src, void* stream);
++void verify_signal_done(uint32_t* done, const uint32_t* seq_src, uint32_t seq_val, void* stream);
+ 
+ }  // namespace basalt::kernels
+diff --git a/src/core/gpu_mem_info.cpp b/src/core/gpu_mem_info.cpp
+index 62053a1..03eb318 100644
+--- a/src/core/gpu_mem_info.cpp
++++ b/src/core/gpu_mem_info.cpp
+@@ -1,8 +1,29 @@
+ // src/core/gpu_mem_info.cpp - a card's free and total memory (gpu_mem_info.hpp).
+ #include "basalt/core/gpu_mem_info.hpp"
+ 
++#include <cstdlib>
++
+ namespace basalt::core {
+ 
++namespace {
++bool headless_nvml_enabled() {
++    static const bool on = [] {
++        const char* e = std::getenv("BASALT_WDDM_HEADLESS_NVML");
++        return e != nullptr && e[0] == '1';
++    }();
++    return on;
++}
++
++size_t headless_nvml_headroom_bytes() {
++    static const size_t b = [] {
++        const char* e = std::getenv("BASALT_WDDM_NVML_HEADROOM_MIB");
++        const long long mib = (e && *e) ? std::atoll(e) : 512;
++        return (size_t) std::max<long long>(64, std::min<long long>(2048, mib)) << 20;
++    }();
++    return b;
++}
++}  // namespace
++
+ bool current_device_integrated() {
+     if (!any_integrated_device()) return false;
+     int d = 0, integrated = 0;
+@@ -78,9 +99,15 @@ cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+         if (basalt::platform::gpu_memory_pages()) {
+             size_t nvml_free = 0, nvml_total = 0;
+             if (nvml_device_memory(nvml_free, nvml_total)) {
+-                // WDDM's per-process budget is the runtime reading; NVML reports the card's free memory and can be
+-                // larger than what this process may still allocate.  Never plan above either figure.
+-                *free_bytes = std::min({*free_bytes, nvml_free, *total_bytes});
++                if (headless_nvml_enabled()) {
++                    const size_t hr = headless_nvml_headroom_bytes();
++                    const size_t nvml_safe = nvml_free > hr ? nvml_free - hr : 0;
++                    *free_bytes = std::min(std::max(*free_bytes, nvml_safe), *total_bytes);
++                } else {
++                    // WDDM's per-process budget is the runtime reading; NVML reports the card's free memory and can be
++                    // larger than what this process may still allocate.  Never plan above either figure.
++                    *free_bytes = std::min({*free_bytes, nvml_free, *total_bytes});
++                }
+             }
+         }
+         return e;
+@@ -98,6 +125,10 @@ cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+ 
+ size_t paged_free_after_reserve(size_t runtime_free, size_t nvml_free, size_t total, size_t reserve,
+                                 size_t runtime_floor) {
++    if (const char* fe = std::getenv("BASALT_WDDM_FLOOR_MIB")) {
++        const long long mib = std::atoll(fe);
++        if (mib >= 32 && mib <= 1024) runtime_floor = (size_t) mib << 20;
++    }
+     const size_t card_free = std::min(nvml_free, total);
+     const size_t after_reserve = card_free > reserve ? card_free - reserve : 0;
+     const size_t rt_reserve = std::min(reserve, runtime_floor);
+@@ -112,7 +143,13 @@ cudaError_t gpu_mem_info_after_reserve(size_t reserve, size_t* avail_bytes, size
+         if (nvml_device_memory(nvml_free, nvml_total)) {
+             const cudaError_t e = cudaMemGetInfo(&rt_free, &total);
+             if (e != cudaSuccess) return e;
+-            *avail_bytes = paged_free_after_reserve(rt_free, nvml_free, total, reserve);
++            size_t eff_rt = rt_free;
++            if (headless_nvml_enabled()) {
++                const size_t hr = headless_nvml_headroom_bytes();
++                const size_t nvml_safe = nvml_free > hr ? nvml_free - hr : 0;
++                eff_rt = std::max(rt_free, nvml_safe);
++            }
++            *avail_bytes = paged_free_after_reserve(eff_rt, nvml_free, total, reserve);
+             if (total_bytes) *total_bytes = total;
+             return e;
+         }
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index 0ef2e76..e36398e 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -14,6 +14,7 @@
+ #include "basalt/log.hpp"
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ #include <vector>
+@@ -238,21 +239,31 @@ int Verifier::solo_set_count(const SessionState* like) const {
+ }
+ 
+ bool Verifier::warm_session(SessionState* s, std::string& err, bool fresh) {
++    static const bool lazy_warm = [] {
++        const char* e = std::getenv("BASALT_LAZY_WARM_GRAPHS");
++        return e == nullptr || std::atoi(e) != 0;
++    }();
+     const OnDevice on_device(device_);
+     SessionState* home = ss_;
+     if (!bind_session(s, err, fresh)) return false;
+     bool ok = refresh_ar(err) && capture_commit(solo_max_t(*s), err);   // every bucket up to the widest
+-    for (int T = 1; ok && T <= solo_max_t(*s); ++T) ok = capture(T, err);
++    const int max_warm = lazy_warm ? 1 : solo_max_t(*s);
++    for (int T = 1; ok && T <= max_warm; ++T) ok = capture(T, err);
+     std::string e2;
+     if (!bind_session(home, e2) && ok) { err = e2; return false; }
+     return ok;
+ }
+ 
+ bool Verifier::warm_graphs(std::string& err) {
++    static const bool lazy_warm = [] {
++        const char* e = std::getenv("BASALT_LAZY_WARM_GRAPHS");
++        return e == nullptr || std::atoi(e) != 0;
++    }();
+     {
+         const OnDevice on_device(device_);
+         if (!refresh_ar(err)) return false;
+-        for (int T = 1; T <= solo_max_t(); ++T)
++        const int max_warm = lazy_warm ? 1 : solo_max_t();
++        for (int T = 1; T <= max_warm; ++T)
+             if (!capture(T, err)) return false;
+     }
+     if (tp_peer_ != nullptr && !tp_peer_->warm_graphs(err)) return false;
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index d2da5ff..693ffbf 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -19,6 +19,7 @@
+ #include "basalt/kernels/sampler.hpp"
+ #include "basalt/core/progress.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
++#include "../mapped_wait.hpp"
+ #include "basalt/kernels/wait_abort.hpp"
+ #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+ #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
+@@ -341,6 +342,12 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+         return false;
+     }
+     progress_at("verify window: launching graph at position", pos0);
++    if (h_done_ != nullptr && next_ == nullptr && tp_sync_ == nullptr) {
++        if (++done_seq_ == 0u) ++done_seq_;
++        *(volatile uint32_t*) (h_done_ + 16) = done_seq_;
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++        basalt::platform::store_fence();
++    }
+     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+     if (le == cudaSuccess) progress_at("verify window: post-launch work at position", pos0);
+     for (int i = 0; le == cudaSuccess && i < fill; ++i) (void) cudaMemsetAsync(fill_word, 0, 4, cs_);
+@@ -598,12 +605,25 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+             sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_,
+                                 probe ? m_q_ : nullptr, probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
+     }
++    static const bool verify_mapped_wait = [] {
++        const char* e = std::getenv("BASALT_VERIFY_MAPPED_WAIT");
++        return e == nullptr || std::atoi(e) != 0;
++    }();
++    const bool use_mapped_wait = verify_mapped_wait && h_done_ != nullptr && !prof_on_ &&
++                                 tp_sync_ == nullptr && next_ == nullptr && !last_batch_ && head_err.empty();
++    if (early_sample && use_mapped_wait) {
++        if (++done_seq_ == 0u) ++done_seq_;
++        verify_signal_done(m_done_, nullptr, done_seq_, cs_);
++    }
+     progress_at("verify window: waiting for the GPU to finish the window (flags A/B/M raised)", (int64_t) T);
+-    // a window the GPU never finishes (a spin kernel that never sees its flag) holds the host here; the stall watchdog
+-    // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
+-    // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
+-    // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    cudaError_t se = cudaSuccess;
++    if (use_mapped_wait) {
++        const MappedWait mw = wait_mapped_done(h_done_, done_seq_, cs_);
++        se = mw.error;
++        if (se == cudaSuccess && mw.missing) se = cudaStreamSynchronize(cs_);
++    } else {
++        se = cudaStreamSynchronize(cs_);
++    }
+     gm.mark(-1);
+     const bool ple_ok = ple_async_join(err);
+     const bool dm_ok = dm_end(err);
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index 71b50e6..52b5a81 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -196,7 +196,7 @@ Verifier::~Verifier() {
+     }
+     if (route_done_) cudaFree(route_done_);
+     if (arena_) cudaFree(arena_);
+-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
++    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_done_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
+                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
+     for (void* h : hosts)
+         if (h) cudaFreeHost(h);
+@@ -427,6 +427,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+               mapped(64, (void**) &h_pend_, (void**) &m_pend_, "pend", &err) &&
+               mapped(T * N * 4, (void**) &h_ple_, (void**) &m_ple_, "ple", &err) &&
+               mapped(T * 4 + 16, (void**) &h_out_, (void**) &m_out_, "out", &err) &&
++              mapped(128, (void**) &h_done_, (void**) &m_done_, "done", &err) &&
+               mapped(T * 4 + 16, (void**) &h_q_, (void**) &m_q_, "q", &err) &&
+               mapped(T * 4 + 16, (void**) &h_qp_, (void**) &m_qp_, "qp", &err) &&
+               mapped(T * kTopIds * 4 + 16, (void**) &h_top_, (void**) &m_top_, "top", &err) &&
+diff --git a/src/models/qwen4exp/decode/verify/record_head.cpp b/src/models/qwen4exp/decode/verify/record_head.cpp
+index d9ef528..989a845 100644
+--- a/src/models/qwen4exp/decode/verify/record_head.cpp
++++ b/src/models/qwen4exp/decode/verify/record_head.cpp
+@@ -17,6 +17,7 @@
+ #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+ #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
+ #include "basalt/kernels/sampler.hpp"
++#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+ #include <algorithm>
+ #include <exception>
+ #include <string>
+@@ -216,6 +217,8 @@ bool Verifier::WindowRecorder::head() {
+             sp.greedy = true;
+             sp.temperature = 0.0f;
+             sample_tokens(v_.head_logits_, T, (int) v_.n_vocab_, nullptr, 0, sp, v_.m_out_, cs);
++            if (!v_.batch_rec_ && v_.m_done_ != nullptr && v_.tp_sync_ == nullptr && v_.next_ == nullptr)
++                verify_signal_done(v_.m_done_, v_.m_done_ + 16, 0u, cs);
+         }
+     }
+     stamp(g.n_layers, 1);
+diff --git a/src/models/qwen4exp/kernels/verify_kernels.cu b/src/models/qwen4exp/kernels/verify_kernels.cu
+index e95499f..91e944e 100644
+--- a/src/models/qwen4exp/kernels/verify_kernels.cu
++++ b/src/models/qwen4exp/kernels/verify_kernels.cu
+@@ -545,6 +545,10 @@ __global__ void draft_finish_signal_kernel(const int32_t* ids_src, const float*
+     }
+     release_sys(done, *(const volatile uint32_t*) seq_src);
+ }
++__global__ void verify_signal_done_kernel(uint32_t* done, const uint32_t* seq_src, uint32_t seq_val) {
++    pdl_wait();
++    release_sys(done, seq_src != nullptr ? *(const volatile uint32_t*) seq_src : seq_val);
++}
+ }  // namespace
+ 
+ void copy_bytes_from_mapped(void* dst, const void* src, size_t n, void* stream) {
+@@ -561,4 +565,9 @@ void draft_finish_signal(const int32_t* ids_src, const float* conf_src, int32_t*
+     check("draft_finish_signal");
+ }
+ 
++void verify_signal_done(uint32_t* done, const uint32_t* seq_src, uint32_t seq_val, void* stream) {
++    launch_pdl(verify_signal_done_kernel, dim3(1), dim3(1), 0, (cudaStream_t) stream, done, seq_src, seq_val);
++    check("verify_signal_done");
++}
++
+ }  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/load/late_bytes.cpp b/src/models/qwen4exp/load/late_bytes.cpp
+index ec5062f..9ad4d93 100644
+--- a/src/models/qwen4exp/load/late_bytes.cpp
++++ b/src/models/qwen4exp/load/late_bytes.cpp
+@@ -10,6 +10,7 @@
+ #include "models/qwen4exp/serve/runtime_figures.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ 
+ namespace basalt::models::qwen4exp::generate {
+ 
+@@ -39,9 +40,28 @@ LateBytes late_bytes(const LateAsk& a, int rows, uint64_t graph_budget, bool tak
+     b.runtime = serve::kStartRuntimeBytes + a.peer_prompt;
+     if (a.prompt_reads) b.first += serve::kPromptLateBytes;
+     if (a.one_card) {
++        static const bool lazy_warm = [] {
++            const char* e = std::getenv("BASALT_LAZY_WARM_GRAPHS");
++            return e == nullptr || std::atoi(e) != 0;
++        }();
++        static const int trim_mib = [] {
++            const char* e = std::getenv("BASALT_LATE_TRIM_MIB");
++            return (e && *e) ? std::max(0, std::min(160, std::atoi(e))) : 64;
++        }();
+         b.hist = serve::kHistSlots * sizeof(int32_t);
+-        b.solo_graphs = serve::kSoloGraphBytes * (a.slot0_is_solo ? 2 : 1);
+-        b.first += basalt::kernels::sampler_wide_bytes((int) a.n_vocab);
++        const uint64_t solo_b = serve::kSoloGraphBytes * ((a.slot0_is_solo && !lazy_warm) ? 2 : 1);
++        const uint64_t wide_b = basalt::kernels::sampler_wide_bytes((int) a.n_vocab);
++        uint64_t trim = lazy_warm ? ((uint64_t) trim_mib << 20) : 0;
++        const uint64_t t_wide = std::min(trim, wide_b);
++        trim -= t_wide;
++        const uint64_t t_solo = std::min(trim, solo_b > (16ull << 20) ? solo_b - (16ull << 20) : 0);
++        trim -= t_solo;
++        const uint64_t t_rt = std::min(trim, b.runtime);
++        trim -= t_rt;
++        const uint64_t t_pf = std::min(trim, b.first);
++        b.solo_graphs = solo_b - t_solo;
++        b.first = (b.first - t_pf) + (wide_b - t_wide);
++        b.runtime -= t_rt;
+     }
+     if (a.mtp) b.draft_graphs = serve::kDraftGraphBytes;
+     if (a.checkpoint_layers > 0)

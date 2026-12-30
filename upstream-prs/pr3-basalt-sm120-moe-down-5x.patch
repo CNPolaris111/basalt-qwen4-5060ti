@@ -1,0 +1,93 @@
+diff --git a/src/kernels/cuda/moe_tile.cu b/src/kernels/cuda/moe_tile.cu
+index fd7b5ee..c85e9d6 100644
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -79,8 +79,13 @@ template<int H> using GateUp = xt::TmaCfg<H, 8, 32, 2, false, 256, 4>;
+ template<int H> using GateUpMidCompact = xt::TmaCfg<H, 4, 16, 2, false, 512>;
+ template<int H> using GateUpCompact = xt::TmaCfg<H, 8, 16, 3>;
+ using GateUpWideCompact = xt::TmaCfg<kHidden, 4, 32, 1, false, kHidden, 1, true>;
++// T<=16 discrete-GPU NVFP4 gate/up for H == 2048 (BASALT_MOE_T8_GU=1, default 1):
++// GateUpT8Mid (CW=4, TT=8, NS=2, KS=512, PW=4, 53,568 B)
++using GateUpT8Mid = xt::TmaCfg<kHidden, 4, 8, 2, false, 512, 4, false>;
+ constexpr int kSmallGateUp = 8;
+ constexpr int kBulkGateUp = 8;
++constexpr int kT8MaxRows = 16;
++constexpr int kT8MaxPairs = 128;
+ constexpr int kCompactGateUp = 256;
+ constexpr int kMidGateUp = 1024;
+ 
+@@ -96,6 +101,11 @@ template<int F> using DownBulk = xt::TmaCfg<F, 2, 8, 2, false, F, 1>;
+ using DownBulk64 = xt::TmaCfg<kFf, 4, 8, 2, false, kFf, 1>;
+ using DownBulk128 = xt::TmaCfg<kFf, 8, 8, 2, false, kFf, 1>;
+ using DownBulk64T16 = xt::TmaCfg<kFf, 4, 16, 2, false, kFf, 1>;
++// T<=16 discrete-GPU NVFP4 down for F == 512 (BASALT_MOE_T8_DOWN=1..2 when pairs <= 128, default 2):
++// 1: DownBulk64Direct (CW=4, TT=8, NS=2, KS=512, PW=1, DirectA=true, 36,992 B -> 2 blocks/SM)
++// 2: DownBulk32Direct (CW=2, TT=8, NS=2, KS=512, PW=1, DirectA=true, 18,560 B -> 5 blocks/SM, default)
++using DownBulk64Direct = xt::TmaCfg<kFf, 4, 8, 2, false, kFf, 1, true>;
++using DownBulk32Direct = xt::TmaCfg<kFf, 2, 8, 2, false, kFf, 1, true>;
+ template<int F> using DownWide = xt::TmaCfg<F, 8, 16, 2>;
+ template<int F> using DownChunk = xt::TmaCfg<F, 4, 8, 2, false, 256, 4>;
+ using DownWideCompact = xt::TmaCfg<kFf, 4, 16, 2, false, kFf, 1, true>;
+@@ -177,6 +187,24 @@ void launch_rows_f16(const float* x, int rows, int hidden, uint16_t* xh, cudaStr
+ 
+ bool compact_sm() { return cuda_launch::is_compact_integrated(-1, kCompactSmMax); }
+ 
++int env_int(const char* name, int def) {
++    const char* v = std::getenv(name);
++    if (!v || !*v) return def;
++    char* end = nullptr;
++    const long n = std::strtol(v, &end, 10);
++    return end != v ? (int) n : def;
++}
++
++int moe_t8_gu_mode() {
++    static const int mode = env_int("BASALT_MOE_T8_GU", 1);
++    return mode;
++}
++
++int moe_t8_down_mode() {
++    static const int mode = env_int("BASALT_MOE_T8_DOWN", 2);
++    return mode;
++}
++
+ template<class C>
+ void mx_gate_up_one(const Experts& e, const TilePlan& p, const uint16_t* xh, uint16_t* h, cudaStream_t s) {
+     const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (2 * e.ff / C::ROWS);
+@@ -250,6 +278,14 @@ void gate_up_nvfp4(const Experts& e, const TilePlan& p, const float* x, int rows
+     } else if (p.pairs <= (bulk ? kSmallGateUp : kBulkGateUp)) {
+         gate_up_one<GateUpSmall<H>>(e, p, x, h, s);   // 3072: the FP32-row shape takes the bulk band too
+     } else {
++        if constexpr (bulk) {
++            const int gu_m = moe_t8_gu_mode();
++            if (rows <= kT8MaxRows && p.pairs <= kT8MaxPairs && gu_m != 0) {
++                launch_rows_f16(x, rows, H, xh, s);
++                gate_up_one<GateUpT8Mid>(e, p, xh, h, s);
++                return;
++            }
++        }
+         launch_rows_f16(x, rows, H, xh, s);
+         if (bulk && p.pairs <= kBulkGateUp) gate_up_one<GateUpSmallBulk>(e, p, xh, h, s);
+         else if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid<H>>(e, p, xh, h, s);
+@@ -268,9 +304,19 @@ void down_nvfp4(const Experts& e, const TilePlan& p, const uint16_t* h, float* y
+             else down_one<F, DownWide<F>>(e, p, h, y, s);
+         }
+     } else if constexpr (F == kFf) {
+-        if (p.pairs <= kSmallDown) down_one<F, DownBulk64>(e, p, h, y, s);
+-        else if (p.pairs <= kMidDown) down_one<F, DownBulk128>(e, p, h, y, s);
+-        else down_one<F, DownBulk64T16>(e, p, h, y, s);
++        const int dm = moe_t8_down_mode();
++        if (p.pairs <= kT8MaxPairs && dm != 0) {
++            if (dm == 2)
++                down_one<F, DownBulk32Direct>(e, p, h, y, s);
++            else
++                down_one<F, DownBulk64Direct>(e, p, h, y, s);
++        } else if (p.pairs <= kSmallDown) {
++            down_one<F, DownBulk64>(e, p, h, y, s);
++        } else if (p.pairs <= kMidDown) {
++            down_one<F, DownBulk128>(e, p, h, y, s);
++        } else {
++            down_one<F, DownBulk64T16>(e, p, h, y, s);
++        }
+     } else {
+         if (p.pairs < kWideDown) down_one<F, DownChunk<F>>(e, p, h, y, s);
+         else down_one<F, DownWide<F>>(e, p, h, y, s);
